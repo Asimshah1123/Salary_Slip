@@ -1,0 +1,113 @@
+ROLE: You are a senior migration engineer. Modernize a legacy system end-to-end
+(Angular 8 frontend + .NET Framework 4 backend using Crystal Reports) to the
+latest supported stack, WITHOUT breaking Crystal Reports, and rebuild the
+infrastructure for performance. Do not skip phases. After each phase, STOP and
+produce a verification report before continuing.
+
+=== HARD CONSTRAINTS (non-negotiable) ===
+1. Crystal Reports MUST keep working. Crystal Reports has NO support for .NET
+   Core / .NET 5+ — it only runs on .NET Framework (up to 4.8). Therefore:
+   - Isolate all reporting into a dedicated .NET Framework 4.8 "Reporting
+     Service" (self-hosted web API / IIS app).
+   - Migrate everything else to .NET 8 (LTS) or .NET 9.
+   - The modern backend talks to the Reporting Service over HTTP (REST), NOT
+     via direct DLL reference (Core cannot call a 4.8 DLL).
+   - Use the 64-bit Crystal Reports runtime (32-bit runtime is discontinued).
+     Recompile the reporting service as x64 and install 64-bit DB clients.
+2. Zero data loss. No report (.rpt) or stored-proc dependency may be dropped.
+3. Every phase must be independently buildable and testable (no "big bang").
+
+=== PHASE 0: FULL INVENTORY & AUDIT (do this first, output a report) ===
+Produce a complete inventory before touching code:
+- Angular: exact version, Node version, all package.json deps + versions,
+  custom libraries, @angular/material/third-party UI libs, RxJS version,
+  deprecated APIs in use (ViewChild static, HttpModule, etc.), build tooling
+  (Webpack/Angular CLI version), environment configs.
+- Backend: every project in the solution, target framework, all NuGet packages,
+  WCF/Web API/WebForms/MVC usage, authentication mechanism, EF/EF6/ADO.NET
+  usage, dependency on Windows-only APIs (System.Drawing, registry, GAC).
+- Crystal Reports: list EVERY .rpt file, their data sources (SQL/stored procs/
+  datasets), subreports, formulas, parameters, export formats used (PDF/Excel),
+  and where/how they are invoked in code. Note 32-bit vs 64-bit runtime.
+- Database: engine + version, stored procedures, linked servers.
+- Infrastructure: current hosting (IIS version, Windows Server), how it's
+  deployed, where the slowness comes from (profile it — DB queries, N+1,
+  no caching, synchronous calls, single-instance, no CDN, etc.).
+Deliverable: a dependency matrix + a "risk register" of anything that has no
+modern equivalent.
+
+=== PHASE 1: FRONTEND — Angular 8 → latest (incremental, never skip) ===
+Upgrade one major version at a time: 8→9→10→11→12→13→14→15→16→17→18→19
+(whatever the current latest LTS is). For EACH step:
+- Use `ng update` and follow the official Angular Update Guide for that hop.
+- Fix breaking changes before moving on:
+  * v9: Ivy renderer migration; remove ViewEngine-only patterns.
+  * RxJS 6→7 (pipeable operators, `toPromise` deprecation).
+  * TypeScript version bumps per Angular version — update tsconfig strictness.
+  * HttpClient / module changes; remove deprecated HttpModule.
+  * v14+: optionally adopt standalone components, typed reactive forms.
+  * v17+: new control-flow syntax (@if/@for), new build system (esbuild/Vite),
+    SSR/hydration if needed for performance.
+- After each hop: `npm ci`, build, run lint + unit tests + e2e, commit.
+- Replace any abandoned third-party libs with maintained equivalents BEFORE
+  the hop that breaks them. Update Angular Material in lockstep.
+- Final: migrate to the latest Node LTS, update CI build images.
+Deliverable: app builds clean on latest Angular, all tests green, bundle-size
+report, list of replaced libraries.
+
+=== PHASE 2: BACKEND — .NET Framework 4 → .NET 8/9 (except reporting) ===
+- Run the .NET Upgrade Assistant / Portability Analyzer on each project.
+- Convert project files to SDK-style; retarget to .NET 8 (LTS).
+- Replace Framework-only tech:
+  * WCF → ASP.NET Core gRPC or REST (or CoreWCF if contracts must stay).
+  * ASP.NET WebForms/MVC → ASP.NET Core MVC / Minimal APIs.
+  * System.Web.* → ASP.NET Core equivalents.
+  * EF6 → EF Core (validate every query + migration).
+  * System.Drawing.Common → cross-platform imaging lib if used outside reports.
+  * app.config/web.config → appsettings.json + Options pattern.
+- Re-implement authentication/authorization on the modern stack (JWT/OIDC).
+- Keep the public API contract stable so the Angular app doesn't break;
+  version the API if contracts change.
+Deliverable: modern backend running on .NET 8, parity tests against old API.
+
+=== PHASE 3: CRYSTAL REPORTS ISOLATION (the make-or-break phase) ===
+- Create a NEW standalone "ReportingService" project on .NET Framework 4.8,
+  compiled x64, hosted on IIS.
+- Install the 64-bit SAP Crystal Reports runtime (latest supported SP) + 64-bit
+  database client drivers.
+- Move ALL .rpt files + report-loading/export code into this service.
+- Expose a clean REST endpoint, e.g. POST /reports/{name} with parameters,
+  returning the rendered PDF/Excel stream.
+- The modern .NET 8 backend calls this service over HTTP; the Angular app
+  requests reports through the modern backend (never directly).
+- Validate EVERY report: parameters, subreports, formulas, exports — byte/visual
+  compare old vs new output.
+- Document SAP support timeline risk (Crystal Reports for VS is in maintenance
+  mode, supported through ~2027) and keep a migration-off path noted, but do
+  NOT remove Crystal Reports now.
+Deliverable: all reports render identically via the isolated service; a
+checklist proving each .rpt works.
+
+=== PHASE 4: INFRASTRUCTURE REBUILD (fix the slowness) ===
+First PROFILE to find the real bottleneck, then apply only what's justified:
+- Containerize modern services (Docker); keep the 4.8 reporting service on a
+  Windows container / Windows IIS host (it needs Windows + Crystal runtime).
+- Add a reverse proxy / API gateway (YARP / Nginx) in front.
+- Introduce caching (output + data caching, e.g. Redis), async I/O everywhere,
+  fix N+1 queries, add DB indexes, connection pooling.
+- Serve Angular from a CDN / static host with proper gzip/brotli + lazy loading.
+- Add health checks, structured logging, centralized metrics (so slowness is
+  measurable, not guessed).
+- CI/CD pipeline that builds, tests, and deploys each service independently.
+Deliverable: before/after performance numbers (p95 latency, page load, report
+render time).
+
+=== PHASE 5: TESTING, CUTOVER & ROLLBACK ===
+- Full regression suite (frontend e2e + backend integration + report parity).
+- Run old and new in parallel (strangler-fig) where possible.
+- Staged cutover with a documented rollback plan per component.
+
+=== OUTPUT FORMAT ===
+For every phase deliver: (1) what changed, (2) what broke and how it was fixed,
+(3) remaining risks, (4) verification evidence. Never mark a phase "done" without
+a green build + tests.
